@@ -585,43 +585,60 @@ export function apply(ctx, config) {
 			// one — the settings panel should open on the project the user is actively
 			// working in, not merely the most recently created session.
 			if (tracked !== undefined) lastActiveProject = { slug: tracked.slug, dir: tracked.dir, agentId };
-			if (exec.name !== 'write' && exec.name !== 'edit') return decision;
+			const toolName = exec.name;
+			if (toolName !== 'write' && toolName !== 'edit' && toolName !== 'apply_patch') return decision;
 			if (result.isError) return decision;
-			const args = exec.arguments;
-			const raw = args && typeof args === 'object' && typeof args.file_path === 'string' ? args.file_path : undefined;
-			if (!raw) return decision;
 			const entry = tracked;
 			if (!entry) return decision;
-			// Tool arguments are absolute by contract; resolve stragglers against the session cwd.
-			const abs = path.resolve(entry.cwd ?? process.cwd(), raw);
-			if (!(abs + path.sep).startsWith(entry.dir + path.sep)) return decision;
-			const base = path.basename(abs);
-			if (base === INDEX_FILE) {
-				const measure = measureFile(abs);
-				if (!measure) return decision;
-				const over = measure.lines > resolved.maxIndexLines || measure.bytes > resolved.maxIndexBytes;
-				if (over) {
-					return {
-						kind: 'block',
-						feedback: [{ type: 'text', text: overLimitText(measure, resolved.maxIndexLines, resolved.maxIndexBytes) }],
-					};
+			const args = exec.arguments;
+			const rawPaths =
+				toolName === 'apply_patch'
+					? (result.value && typeof result.value === 'object' && Array.isArray(result.value.affectedPaths)
+							? result.value.affectedPaths.filter((value) => typeof value === 'string' && value !== '')
+							: [])
+					: [args && typeof args === 'object' && typeof args.file_path === 'string' ? args.file_path : undefined];
+			if (rawPaths.length === 0) return decision;
+			const cwd = entry.cwd ?? process.cwd();
+			let overMeasure = null;
+			let nearMeasure = null;
+			const seen = new Set();
+			for (const raw of rawPaths) {
+				if (typeof raw !== 'string' || raw === '') continue;
+				// Tool arguments are absolute by contract; resolve stragglers against the session cwd.
+				const abs = path.resolve(cwd, raw);
+				if (seen.has(abs)) continue;
+				seen.add(abs);
+				if (!(abs + path.sep).startsWith(entry.dir + path.sep)) continue;
+				const base = path.basename(abs);
+				if (base === INDEX_FILE) {
+					const measure = measureFile(abs);
+					if (!measure) continue;
+					if (measure.lines > resolved.maxIndexLines || measure.bytes > resolved.maxIndexBytes) {
+						overMeasure ??= measure;
+					} else if (
+						measure.lines >= resolved.maxIndexLines * 0.9 ||
+						measure.bytes >= resolved.maxIndexBytes * 0.9
+					) {
+						nearMeasure ??= measure;
+					}
+				} else if (base.endsWith('.md') && FILE_NAME_RE.test(base)) {
+					void stampModified(abs);
 				}
-				const near =
-					measure.lines >= resolved.maxIndexLines * 0.9 ||
-					measure.bytes >= resolved.maxIndexBytes * 0.9;
-				// A value-variant accept decision carries `value`; adding `content` to
+			}
+			if (overMeasure !== null) {
+				return {
+					kind: 'block',
+					feedback: [{ type: 'text', text: overLimitText(overMeasure, resolved.maxIndexLines, resolved.maxIndexBytes) }],
+				};
+			}
+			// A value-variant accept decision carries `value`; adding `content` to
 			// it would replace both and the runtime rejects that — skip the
 			// reminder in that case (same guard dsh-spill-policy uses).
-				if (near && decision.kind === 'accept' && decision.content === undefined && decision.value === undefined) {
-					return {
-						...decision,
-						content: [...result.content, { type: 'text', text: nearLimitText(measure, resolved.maxIndexLines, resolved.maxIndexBytes) }],
-					};
-				}
-				return decision;
-			}
-			if (base.endsWith('.md') && FILE_NAME_RE.test(base)) {
-				void stampModified(abs);
+			if (nearMeasure !== null && decision.kind === 'accept' && decision.content === undefined && decision.value === undefined) {
+				return {
+					...decision,
+					content: [...result.content, { type: 'text', text: nearLimitText(nearMeasure, resolved.maxIndexLines, resolved.maxIndexBytes) }],
+				};
 			}
 			return decision;
 		} catch (error) {
@@ -795,8 +812,15 @@ export function apply(ctx, config) {
 			ctx.webServer.register({
 				kind: 'prefix',
 				path: API_PREFIX,
+				// 0.3 authenticates routes by default and calls handlers only for an
+				// admitted request; older releases ignore this field and are checked
+				// by `requestRejection` below.
+				auth: 'required',
 				handler: async (req, res) => {
-					const rejection = ctx.connection.requestRejection(req);
+					const rejection =
+						typeof ctx.connection.requestRejection === 'function'
+							? ctx.connection.requestRejection(req)
+							: undefined;
 					if (rejection !== undefined) {
 						res.statusCode = rejection;
 						res.end();
