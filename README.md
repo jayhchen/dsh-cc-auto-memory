@@ -20,7 +20,7 @@
 
 At the start of each session, memory-usage instructions and the `MEMORY.md` index are injected automatically; the model manages memory files with the plain `read` / `write` / `edit` tools — no dedicated memory tools are registered. The on-disk format is identical to Claude Code's, so memories are directly interoperable between the two (`claude` mode even shares the exact same directory).
 
-Works with DSH `0.2.2-rc.2` and later `0.2.x` releases.
+Works with DSH `0.2.2-rc.2` and later `0.2.x`/`0.3.x` releases.
 
 ## Installation
 
